@@ -1,7 +1,7 @@
 # Avery in admin: research and build plan
 
 Status: research draft for Ben, 9 Dec 2026. Nothing has been built or changed in any repo.
-Scope: the coach-facing AI agent inside KLIQ admin. It answers "how do I" and onboarding questions, takes over from ticketing, moves from text to voice notes to a live voice conversation, hands off to a person when it should, writes what it learns back to the knowledge graph, and is checked by a second agent that counts how often it is wrong.
+Scope: the coach-facing AI agent inside KLIQ admin. It answers "how do I" and onboarding questions and takes over from ticketing. It is text first with mic dictation, and animated walkthroughs come later. It hands off to a person when it should, writes what it learns back to the knowledge graph, and is checked by a second agent that counts how often it is wrong.
 
 This plan is also step 3 of the `kliq-knowledge` build order ("Avery hand-off"). That step says to write the plan first and change nothing in RCWL-ML-API without Ben's yes.
 
@@ -32,27 +32,49 @@ This plan is also step 3 of the `kliq-knowledge` build order ("Avery hand-off").
 
 ## 2. The experience (best in class, not a ticket form)
 
-The Help button in admin opens Avery as a side panel, not a page and not a form. The coach starts by typing. Two buttons are always there: a mic for a voice note and "Talk to Avery" for a live conversation.
+The Help button in admin opens Avery as a side panel, not a page and not a form. **Baseline is text first (Ben, 9 Dec).** The coach types, or taps the mic to dictate. Avery always replies in text. There are no voice calls, Avery never speaks, and it never phones a coach.
 
 **What Avery does in each turn, in this order:**
 
-1. **Knows who is asking.** It knows the coach's name, Space, plan, onboarding steps done and not done (from the funnel events), and the page she is on in admin. So "how do I add a programme?" gets the answer for her plan and the page she is looking at.
+1. **Knows who is asking.** It knows the coach's name, Space, plan, onboarding progress (`application_setup_guides`) and the page she is on in admin. So "how do I add a programme?" is answered for her plan and the page she is looking at.
 2. **Answers from facts only, and shows them.** Every answer carries small source chips (fact ids such as `space-themes`). Status labels are honest: live facts as current; `qa` as "being tested, not live yet" (coaches only); `decided` as "coming soon".
-3. **Shows, not just tells.** Where a fact has a flow, the answer ends with a deep link ("Open Design > Themes") or a short checklist the coach can tick, so onboarding is guided step by step rather than described.
+3. **Shows, not just tells.** Short answers have numbered steps and a deep link ("Open Design > Themes"). Where a step-by-step flow helps, Avery adds an animated walkthrough (section 2a).
 4. **Asks one clarifying question** when the question is ambiguous, instead of guessing.
-5. **Lets the coach rate the answer**: thumbs up or down, plus "This didn't solve it".
+5. **Offers next steps.** After an answer, it suggests up to three follow-ups taken from her unfinished onboarding steps, so the panel guides onboarding rather than waiting to be asked.
+6. **Lets the coach rate the answer**: thumbs up or down, plus "This didn't solve it", which goes straight to the hand-off (section 3).
 
-**Voice, in three stages (same brain, same rules, same tools):**
+**Best-in-class text basics (phase 1 acceptance):**
 
-| Stage | What the coach does | How it works |
-|---|---|---|
-| Text | Types | Streaming text, as today |
-| Voice note | Holds the mic, speaks, lets go | Record in the browser (MediaRecorder), upload, transcribe, then the same text turn. The transcript is shown so she can correct it. Optional spoken reply (TTS). |
-| Live conversation | Taps "Talk to Avery" | Streaming speech to text, then the same agent, then streaming TTS, with barge-in (she can interrupt). The transcript is kept in the thread, so she can switch back to text at any point without losing context. |
+- The first words stream in under 1.5 seconds. A visible "checking KLIQ's guides" step shows while it searches.
+- The conversation is kept per coach. She can close the panel, change page and carry on, and see past conversations.
+- Every reply fits on screen: no more than 5 steps, plain words, British spelling, no em dashes, and the tone-of-voice rules.
+- One tap copies any answer or set of steps.
+- Errors are honest. If Avery is down, the panel offers "Raise a ticket" straight away instead of failing silently.
+- It is accessible: keyboard only, screen reader labels, respects reduced motion.
 
-The live stage is built as a pipeline (speech to text, then the agent, then text to speech), not a speech-to-speech model. That keeps one agent, one set of rules and one audit trail across text and voice, and the "no source, no answer" rule applies to voice exactly as it does to text. Choose the STT and TTS vendors at build time (section 7).
+**Mic (dictation, not voice chat).** The coach holds the mic and speaks. The audio is transcribed (Whisper is already in RCWL-ML-API), and the text appears in the input box for her to check and send. The audio is not kept unless she attaches it to a ticket. Live voice conversation is out of scope until the text baseline passes its evals. If it comes later, it reuses the same agent through a speech-to-text and text-to-speech pipeline, so the rules don't change.
+
+### 2a. Animated walkthroughs (a skill, used only where it helps)
+
+For "how do I" questions with three or more steps in the admin UI, Avery can show an animated walkthrough instead of a wall of text. Ben's reference is benji.org/stageshow. This environment's network blocked that site, so this design is from the brief and needs checking against Stageshow before build.
+
+- **What the coach sees.** A small animated flow in the panel: each step is a mini frame of the admin screen with the cursor moving to the right button and a one-line caption, playing in sequence. She can pause it, step through it, or loop it.
+- **"Show me in my window".** The same steps are played over her real admin page: it highlights the actual button, waits for her click, then moves to the next step. Pendo is already loaded in admin and does guided overlays, so check whether its guides API can drive this before building an overlay of our own.
+- **Copy.** "Copy steps" copies the numbered steps as text. "Copy flow" copies the diagram as an image or SVG, so she can paste it into her own notes or share it with a team member.
+- **How it is generated.** Avery never draws pixels. It outputs a small, validated JSON spec (steps of page, element, action and caption) through a tool with a strict schema. A React component in the CMS renders it. The elements come from a registry of known admin elements (stable `data-avery` ids added to key buttons), so Avery can't point at something that doesn't exist. Each flow is grounded in a `flow` or `feature` fact in kliq-knowledge. With no fact, there is no walkthrough.
+- **When it is used.** The walkthrough skill (its instructions plus the `show_walkthrough` tool) is injected only when the question is a how-to and a matching flow exists in the registry. Otherwise Avery doesn't see it, which keeps answers short and the prompt cheap.
+- **Reuse.** Approved walkthroughs are cached by question and fact version, so the same question plays the same flow instantly, and the monitor agent can check them once instead of every time.
 
 ---
+
+### 2b. Beyond KLIQ help: business help, and what goes in MCP (later, not baseline)
+
+Once the baseline is trusted, Avery can help a coach with her business (pricing her offers, writing a sales page, planning content, following up with clients), not only with KLIQ. Recommended shape:
+
+- **Two modes with different rules, in one panel.** *KLIQ help* stays strict: facts only, sources shown, hand off when unsure. *Business help* is advice. It is labelled as advice and may use general knowledge and her own KLIQ data, but it never states a KLIQ price, fee or feature from general knowledge. Any KLIQ claim still has to come from a fact. This needs Ben's decision recorded as a rule in kliq-knowledge, because today `avery-kb-rule` says "no source, no answer" for everything.
+- **What stays inside KLIQ (Avery in admin):** support, onboarding, walkthroughs, tickets and gaps, anything that reads or changes her account, and anything about money. These need her admin session, our guardrails and our audit trail.
+- **What moves to MCP (the KLIQ MCP connector, RCSAS-4287):** the KLIQ actions and data a coach would use from Claude or ChatGPT: her stats, her clients and bookings, drafting content into her Space, and the client-safe facts (the same source as llms.txt, kliq-knowledge step 6). Avery in admin calls the same tools internally, so there is one tool layer and it is never built twice. Business help is where MCP shines: she can do it in the assistant she already uses, while KLIQ stays the system of record.
+- **Bring it into her KLIQ app?** Not yet. The walkthrough component could later help a coach onboard her own clients in her app (for example, "how to book your first session"), but only after admin Avery is proven. Revisit after phase 3.
 
 ## 3. Hand-off to a person: the human-read ticket
 
@@ -153,7 +175,7 @@ This is a second agent whose only job is to judge Avery. It never talks to coach
 
 ```
 KLIQ admin (RCWL-CMS, #avery-block, behind enable_avery)
-  Avery panel: text | voice note | live voice
+  Avery panel: text | mic dictation | walkthroughs
         |
         |  CMS session -> CMS proxy route -> short-lived signed token (application_id, user_id)
         |  The browser never calls ML-API directly again
@@ -172,14 +194,15 @@ RCWL-ML-API  /avery/*  (Flask, streaming NDJSON as today)
         |
         +--> extend CMS support_chat into conversations + turns (facts cited, hand-off, feedback)
         +--> nightly: write-back PR to kliq-knowledge; monitor agent; eval set
-Voice: browser audio -> STT -> same agent -> TTS (streaming for live)
+Mic: browser audio -> Whisper -> text in the input box -> same text turn
+Walkthroughs: show_walkthrough(JSON spec) -> CMS React renderer / in-window overlay
 ```
 
 **Model choice.** Avery is currently OpenAI (`gpt-4o`, Assistants API, which is deprecated). There is already an open RCSAS-4229 "AI Agents | AWS Bedrock". This is Ben's decision, not one to make inside the build. My recommendation:
 
 - **Avery and the monitor's judge:** move to Claude (`claude-opus-5-5`). This is the model the Claude API guidance defaults to; going cheaper is an explicit cost call for Ben. Claude supports tool use with strict schemas, prompt caching (so the graph context costs little per turn) and citations against the fact text. Bedrock or the Anthropic API both work, which fits RCSAS-4229.
 - **If the team prefers to stay on OpenAI**, the plan is identical except the model. Either way, move off the Assistants API: it is deprecated, and it hides the conversation in OpenAI threads where the monitor can't see it.
-- **Voice:** keep Whisper for voice notes at first (it is already in the code). Choose the streaming STT and TTS vendors for live voice in phase 3, priced per minute before committing (kliq-knowledge rule 11: no paid tool without Ben's estimate and yes).
+- **Mic:** Whisper for dictation (it is already in the code). No TTS or live voice in the baseline.
 
 **Security fixes this work needs** (found in RCWL-ML-API):
 
@@ -195,11 +218,11 @@ Voice: browser audio -> STT -> same agent -> TTS (streaming for live)
 | Phase | What ships | Done when |
 |---|---|---|
 | **0. Decisions** | Ben answers section 9 | Decisions recorded in kliq-knowledge as decision facts |
-| **1. Grounded text Avery** | CMS proxy and auth, coach context, Qdrant KLIQ source from kliq-knowledge, source chips, deep links, conversation logging, status-leak guardrail. Replaces `/ask-av-ai`. | Eval set at least 90% correct, 0 status leaks. On QA admin. |
+| **1. Grounded text Avery (the baseline)** | Text plus mic dictation, CMS proxy and auth, coach context, Qdrant KLIQ source from kliq-knowledge, source chips, deep links, conversation logging, status-leak guardrail. Replaces `/ask-av-ai`. | Eval set at least 90% correct, 0 status leaks. On QA admin. |
 | **2. Hand-off and gaps** | `open_ticket` into the admin ticket system plus Talent Tickets; `raise_gap` into Jira RCSAS assigned to Ben, deduplicated; staff replies show in the thread | A test gap appears in Slack and Jira once, and its count rises on a repeat |
 | **3. Knowledge write-back and monitor** | Nightly kliq-knowledge PR (`seen`, new questions, gaps); proposed facts from staff replies; monitor agent with weekly report and daily alert | `seen` is non-zero, the stuck report is populated, and the first weekly report reaches Ben |
-| **4. Voice notes** | Mic button, transcription, editable transcript, optional spoken reply | Voice note to answer in under 4 seconds for a 15-second note |
-| **5. Live conversation** | Streaming STT and TTS, barge-in, switch between voice and text | Natural turn-taking in a QA session; voice answers pass the same eval |
+| **4. Walkthroughs** | `show_walkthrough` skill and tool, the element registry (`data-avery` ids), the panel animation, "Show me in my window" (Pendo or our own overlay), copy steps and copy flow | The top 10 how-to questions each have a walkthrough grounded in a fact, and the monitor agent passes them |
+| **Later** | Business-help mode, shared MCP tool layer, live voice, walkthroughs in the coach's own app | Decided after phase 3 results |
 
 Phases 1 and 2 can be built in parallel once phase 0 is done. Each phase is one or more PRs into RELEASE-QA (RCWL-ML-API) and the admin repo. Nothing goes to production without Ben.
 
@@ -212,8 +235,9 @@ Phases 1 and 2 can be built in parallel once phase 0 is done. Each phase is one 
 3. **Jira.** RCSAS, assigned to Ben, labels `avery-gap` and `needs-review`, and a status "Approved to build". Is that the right project and workflow, or should it be a separate board?
 4. **Write-back.** Nightly kliq-knowledge PRs for `seen` counts and new questions merge on a passing validator (feature-safe, as the repo rules allow), while proposed facts always wait for review. Agreed?
 5. **Wrong-answer alert threshold.** Is 2% a day right?
-6. **Voice spend.** Set a ceiling per coach per day for live voice minutes before phase 5.
+6. **Business-help mode.** Agree the two-mode rule (strict KLIQ help, labelled business advice) before it is built, and record it in kliq-knowledge.
 7. **Name in admin.** kliq-knowledge tone of voice says "your assistant", not "AI twin", for the coach's own assistant. Is "Avery" right for KLIQ's support agent in admin?
+8. **Walkthroughs.** Use Pendo guides for "Show me in my window", or build our own overlay? Allow benji.org in this environment's network settings so Stageshow can be checked.
 
 ## 10. Sources read
 
