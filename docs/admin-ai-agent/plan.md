@@ -17,8 +17,14 @@ This plan is also step 3 of the `kliq-knowledge` build order ("Avery hand-off").
 | **Speech to text** | RCWL-ML-API companion: `whisper-1` in `src/services/file_extractor.py` | Proves the audio path for uploaded mp3/wav. | Only used for ingestion. No voice notes in chat, no TTS, no realtime. |
 | **Old Avery repo** | `RemoteCoach/RCWL-KLIQ-AVERY` | A tool registry pattern, a benchmark harness (`server/evaluate_performance.py`), a JWT-cookie auth pattern, and a widget that opens on the admin Help button. Also the onboarding funnel events (`self_serve_completed_*`, `completed_design`, `creates_program`, ...). | It is a separate analytics bot (Stripe, BigQuery, YouTube). kliq-knowledge already says it is probably redundant. Do not build on its code. Reuse the ideas only. |
 | **Ticket history** | RCWL-ML-API `src/data/learning/Latest Talent Ticket.json` | 1,108 real coach tickets (subject, description, message). | Not linked to questions or facts yet (kliq-knowledge step 2). |
-| **RCWL-API** | `RemoteCoach/RCWL-API` | Nothing. It is a NestJS skeleton with one `users` module. | The real ticket to Slack flow lives elsewhere, almost certainly RCWL-CMS (Laravel admin). I could not read RCWL-CMS in this session (see Open questions). |
+| **Ticket system** | RCWL-CMS (Laravel admin, `PROD-RELEASE-10.7`) | `support_tickets` with types, priorities and statuses (Open and Closed only), attachments and a chat thread per ticket (`support_ticket_chat_messages`). On create, `SupportTicketRepository::store` suggests the top 5 FAQs (Weaviate) and fires `TicketCreated`. `TicketEventSubscriber` posts to Slack through the incoming webhook `SUPPORT_TICKET_SLACK_NOTIFY` (Talent Tickets) and emails `support_ticket_handler_emails`. | Avery can't open a ticket. No Jira. Staff replies are not sent to Slack. |
+| **Avery in admin today** | RCWL-CMS `resources/js/modules/avery/Avery.jsx`, mounted on `#avery-block` in the footer of every page; feature flag `application_feature_setups.enable_avery` | The browser calls ML-API `/ask-av-ai` directly, then saves each question and answer to the CMS `support_chat` table (`/support-chat/store`). | The browser talks to ML-API with no auth. The chat log has no facts cited, no feedback and no outcome. |
+| **Coach context** | RCWL-CMS `application_setup_guides` (completed_name, logo, theme, stripe_connect, subscription, workout_program, ecourse and more), `applications.self_serve_product_id` (plan), `application_subscriptions`, `application_feature_setups` | Everything Avery needs to know where a coach is in onboarding and what she can use | Not exposed to ML-API |
+| **FAQ search** | RCWL-CMS `faqs` table synced to Weaviate | A second, older knowledge source | Overlaps kliq-knowledge. It should be generated from kliq-knowledge (its step 4), not kept separately. |
+| **RCWL-API** | `RemoteCoach/RCWL-API` (`main` is a 2022 starter; the live code is on `PROD-RELEASE-10.5`) | Bot-token Slack posts for ops alerts; JWT guards. | Not where tickets live. |
 | **Jira** | Project RCSAS (KLIQ SAS), Ben's accountId known | Prior work: RCSAS-3706 (Support GPT agent spike), RCSAS-3777 (Admin AI Assistance prod), RCSAS-4238 / 4256 (AI avatar companion), RCSAS-3733 (tickets take too long). | Nothing ties AI gaps to Jira today. |
+
+(The RCWL-CMS rows were read through the GitHub API, read-only, by a research agent in this session.)
 
 **Conclusion.** Don't start a new bot. Build one Avery in RCWL-ML-API that reads only from kliq-knowledge, knows which coach is asking, and replaces both `/ask-av-ai` and the canned "raise a ticket" reply. Reuse the companion's Qdrant, `sources[]` and history patterns. Leave the companion for clients as it is.
 
@@ -64,8 +70,8 @@ Today the only exit is a canned line. Best in class means the hand-off is part o
 
 1. Avery says plainly that a person will pick this up and roughly when. She doesn't have to retype anything.
 2. Avery writes the ticket for her. She sees a short summary she can edit before sending: what she asked, what she was trying to do, what Avery tried, the page she was on, and her plan. The full transcript and any voice note audio are attached.
-3. The ticket is written to the KLIQ database **through the existing admin ticket system**, so the team works it where they already do. It is posted to **Talent Tickets** in Slack, as now. The rule `support-tickets` stays true: no new helpdesk tool and no support email.
-4. When staff reply, the reply appears in the same Avery thread (and in the ticket, as now), so the conversation carries on in one place.
+3. The ticket is created by calling the existing CMS ticket store (`SupportTicketRepository::store`), so `TicketCreated` fires and the Slack post to **Talent Tickets** and the staff emails happen exactly as now. The team works it in the same admin screens. The rule `support-tickets` stays true: no new helpdesk tool and no support email. Two small CMS additions: a `source = avery` column with the conversation id, and an "In progress" status (requested before in RCSAS-1445).
+4. When staff reply (`TicketAdminResponded`), the reply appears in the same Avery thread as well as in the ticket, so the conversation carries on in one place. Staff replies also feed the knowledge write-back (section 5).
 5. Each ticket is tagged with a type so it routes to the right place:
    - **how-to**: a person answers.
    - **bug**: engineering.
@@ -146,24 +152,25 @@ This is a second agent whose only job is to judge Avery. It never talks to coach
 ## 7. Architecture
 
 ```
-KLIQ admin (Help button)
+KLIQ admin (RCWL-CMS, #avery-block, behind enable_avery)
   Avery panel: text | voice note | live voice
         |
-        |  admin session JWT (server side, never trust application_id from the browser)
+        |  CMS session -> CMS proxy route -> short-lived signed token (application_id, user_id)
+        |  The browser never calls ML-API directly again
         v
 RCWL-ML-API  /avery/*  (Flask, streaming NDJSON as today)
   - Context: coach, plan, onboarding progress, current page
   - Retrieval: Qdrant, KLIQ platform source (from kliq-knowledge) + safe-fact filter
   - Agent loop with tools:
       search_knowledge(query)          -> facts with status and ids
-      get_coach_context()              -> plan, onboarding steps, page
-      open_ticket(type, summary, ...)  -> admin ticket system (DB) + Talent Tickets Slack
+      get_coach_context()              -> plan, application_setup_guides, page
+      open_ticket(type, summary, ...)  -> CMS ticket store -> TicketCreated -> Talent Tickets
       raise_gap(...)                   -> also Jira RCSAS, assigned Ben, deduplicated
       link_to(admin_page)              -> deep link in the answer
   - Guardrail: status and pricing leak check before send
   - Logs every turn: question, facts cited, answer, hand-off, signals
         |
-        +--> conversations + turns + feedback tables (new; nothing is stored today)
+        +--> extend CMS support_chat into conversations + turns (facts cited, hand-off, feedback)
         +--> nightly: write-back PR to kliq-knowledge; monitor agent; eval set
 Voice: browser audio -> STT -> same agent -> TTS (streaming for live)
 ```
@@ -178,6 +185,7 @@ Voice: browser audio -> STT -> same agent -> TTS (streaming for live)
 
 - No endpoint checks auth, and `application_id` from the request body is trusted.
 - An Apify token and a Google token are committed in source (`src/configuration.ini`, `src/mcp/*_search_mcp.py`). Rotate them.
+- Live-looking Slack tokens, webhook URLs, DB and Redis passwords and JWT secrets are committed in RCWL-API (`.env.example`, `config/env/*.env`) and RCWL-CMS (`config/services.php` defaults, `.env.example`). Rotate them.
 - `ErrorMessageType.ApplicationIdRequired` is missing from `lib/enums.py`, so a request without an application_id returns a 500 instead of a 400.
 
 ---
@@ -187,7 +195,7 @@ Voice: browser audio -> STT -> same agent -> TTS (streaming for live)
 | Phase | What ships | Done when |
 |---|---|---|
 | **0. Decisions** | Ben answers section 9 | Decisions recorded in kliq-knowledge as decision facts |
-| **1. Grounded text Avery** | Auth, coach context, Qdrant KLIQ source from kliq-knowledge, source chips, deep links, conversation logging, status-leak guardrail. Replaces `/ask-av-ai`. | Eval set at least 90% correct, 0 status leaks. On QA admin. |
+| **1. Grounded text Avery** | CMS proxy and auth, coach context, Qdrant KLIQ source from kliq-knowledge, source chips, deep links, conversation logging, status-leak guardrail. Replaces `/ask-av-ai`. | Eval set at least 90% correct, 0 status leaks. On QA admin. |
 | **2. Hand-off and gaps** | `open_ticket` into the admin ticket system plus Talent Tickets; `raise_gap` into Jira RCSAS assigned to Ben, deduplicated; staff replies show in the thread | A test gap appears in Slack and Jira once, and its count rises on a repeat |
 | **3. Knowledge write-back and monitor** | Nightly kliq-knowledge PR (`seen`, new questions, gaps); proposed facts from staff replies; monitor agent with weekly report and daily alert | `seen` is non-zero, the stuck report is populated, and the first weekly report reaches Ben |
 | **4. Voice notes** | Mic button, transcription, editable transcript, optional spoken reply | Voice note to answer in under 4 seconds for a 15-second note |
@@ -199,7 +207,7 @@ Phases 1 and 2 can be built in parallel once phase 0 is done. Each phase is one 
 
 ## 9. Decisions Ben needs to make
 
-1. **Admin repo access.** The ticket system and the Help button live in RCWL-CMS, which this session was not allowed to read. Phases 1 and 2 need it. OK to attach it?
+1. **CMS changes.** Phases 1 and 2 change RCWL-CMS: the proxy route, ticket creation from Avery, a `source` column, an "In progress" status, and extending `support_chat`. OK to plan PRs there?
 2. **Model.** Move Avery and the judge to Claude (recommended, Opus 5.5 by default), or stay on OpenAI and move off the Assistants API?
 3. **Jira.** RCSAS, assigned to Ben, labels `avery-gap` and `needs-review`, and a status "Approved to build". Is that the right project and workflow, or should it be a separate board?
 4. **Write-back.** Nightly kliq-knowledge PRs for `seen` counts and new questions merge on a passing validator (feature-safe, as the repo rules allow), while proposed facts always wait for review. Agreed?
@@ -213,6 +221,7 @@ Phases 1 and 2 can be built in parallel once phase 0 is done. Each phase is one 
 - `RemoteCoach/RCWL-ML-API`: RELEASE-DEV, RELEASE-QA, companion, mcp and av-ai-chat branches
 - `RemoteCoach/RCWL-KLIQ-AVERY` main
 - `RemoteCoach/RCWL-ML` (not relevant)
-- `RemoteCoach/RCWL-API` main (skeleton)
+- `RemoteCoach/RCWL-API` main and `PROD-RELEASE-10.5`
+- `RemoteCoach/RCWL-CMS` `PROD-RELEASE-10.7` (read only, via the GitHub API)
 - Jira RCSAS: 3706, 3777, 3733, 4229, 4238, 4256, 4287
 - Slack channel search
